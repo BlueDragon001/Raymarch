@@ -1,0 +1,258 @@
+#pragma kernel CSMain
+#pragma kernel JFA3D
+// #pragma kernel ToDistanceField
+
+
+RWTexture2D<float4> Result;
+float2 ScreenSize;
+float3 CameraPosition;
+float4x4 CameraToWorld;
+float4x4 CameraInverseProjection;
+float3 lightDir;
+float3 lightColor;
+float3 SpherePos;
+float3 VolumeBoundsMin;
+float3 VolumeBoundsMax;
+float resolution;
+float Time;
+//JFA
+RWTexture3D<float4> CurrentSeedTex;   
+RWTexture3D<float4> NextSeedTex;      
+int Jump;
+int Iteration = 1000;
+//JFA
+
+
+
+
+float3 GetWorldPosition(uint3 id, uint3 size)
+{
+    
+    float3 frac = float3(id) / (float3(size) - 1.0);
+    return lerp(VolumeBoundsMin, VolumeBoundsMax, frac);
+}
+[numthreads(8,8,8)]
+void JFA3D(uint3 id : SV_DispatchThreadID)
+{
+    uint uresolution = uint(resolution);
+    uint3 size = uint3(uresolution, uresolution, uresolution);
+    if (any(id >= size)) return;
+
+    float3 voxelPos = GetWorldPosition(id, size); // map index to world space
+    float3 bestSeed = float3(-9999, -9999, -9999);
+    float bestDist = 99999;
+
+    for (int x = -1; x <= 1; ++x)
+    for (int y = -1; y <= 1; ++y)
+    for (int z = -1; z <= 1; ++z)
+    {
+        int3 offset = int3(x, y, z) * int(Jump);
+        int3 samplePos = int3(id) + offset;
+
+        if (any(samplePos < 0) || any(uint3(samplePos) >= size)) continue;
+
+        float4 seedData = CurrentSeedTex[uint3(samplePos)];
+        if (seedData.w < 0.5) continue;
+
+        float dist = length(voxelPos - seedData.xyz);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestSeed = seedData.xyz;
+        }
+    }
+
+    float4 outData = float4(bestSeed, bestSeed.x > -9998 ? 1.0 : 0.0);
+    NextSeedTex[id] = outData;
+}
+
+
+
+
+
+float SphereSDF(float3 p, float3 center, float radius)
+{
+    return length(p - center) - radius;
+}
+
+float EstimateSDF(float3 p) {
+    return SphereSDF(p, SpherePos, 1.0);
+}
+
+float MandelbulbSDF(float3 p)
+{
+    float3 z = p;
+    float dr = 1.0;
+    float r = 0.0;
+
+   
+    float t = Time;
+    float power = lerp(4.0, 10.0, 0.5 + 0.01* t);
+
+    const int maxIterations = 10000;
+
+    for (int i = 0; i < maxIterations; i ++)
+    {
+        r = length(z);
+        if (r > 2.0) break;
+
+        
+        float theta = acos(z.z / r);
+        float phi = atan2(z.y, z.x);
+        float zr = pow(r, power);
+
+      
+        float newTheta = theta * power;
+        float newPhi = phi * power;
+
+       
+        z = zr * float3(
+        sin(newTheta) * cos(newPhi),
+        sin(newTheta) * sin(newPhi),
+        cos(newTheta)
+        ) + p;
+
+       
+        dr = pow(r, power - 1.0) * power * dr + 1.0;
+    }
+
+    return 0.5 * log(r) * r / dr;
+}
+
+float MandelboxSDF(float3 p)
+{
+    float3 z = p;
+    float scale = 2.0; 
+    float dr = 1.0;
+
+    const int Iterations = 1000;
+    const float FixedRadius = 2.0; 
+
+    for (int i = 0; i < Iterations; i++)
+    {
+        
+        z = clamp(z, -1.0, 1.0) * 2.0 - z;
+        
+        // Sphere fold
+        float r2 = dot(z, z);
+        if (r2 < 0.25) {
+            z *= 4.0;
+            dr *= 4.0;
+        } else if (r2 < 1.0) {
+            z /= r2;
+            dr /= r2;
+        }
+        
+        z = z * scale*Time * 0.1 + p;
+        dr = dr * abs(scale) + 1.0;
+        
+        // Escape check
+        if (dot(z, z) > FixedRadius * FixedRadius) break;
+    }
+
+    float r = length(z);
+    return (r - FixedRadius) / abs(dr);
+}
+
+
+float3 EstimateNormalMandleBulb(float3 p)
+{
+    float eps = 0.0005; 
+
+    float dx = MandelboxSDF(p + float3(eps, 0.0, 0.0)) - MandelboxSDF(p - float3(eps, 0.0, 0.0));
+    float dy = MandelboxSDF(p + float3(0.0, eps, 0.0)) - MandelboxSDF(p - float3(0.0, eps, 0.0));
+    float dz = MandelboxSDF(p + float3(0.0, 0.0, eps)) - MandelboxSDF(p - float3(0.0, 0.0, eps));
+
+    return normalize(float3(dx, dy, dz));
+}
+
+
+float3 EstimateNormal(float3 p) {
+    float h = 0.001;
+    float dx = EstimateSDF(p + float3(h, 0, 0)) - EstimateSDF(p - float3(h, 0, 0));
+    float dy = EstimateSDF(p + float3(0, h, 0)) - EstimateSDF(p - float3(0, h, 0));
+    float dz = EstimateSDF(p + float3(0, 0, h)) - EstimateSDF(p - float3(0, 0, h));
+    return normalize(float3(dx, dy, dz));
+}
+
+
+
+float Raymarch(float3 ro, float3 rd, out float3 hitPos)
+{
+    float t = 0.0;
+    const float maxDist = 20.0;
+    const float hitThreshold = 0.001;
+    
+    for (int i = 0; i < 128; i ++)
+    {
+        float3 p = ro + rd * t;
+        
+        float d = MandelboxSDF(p);         
+        // float d = SphereSDF(p, SpherePos, 1.0); //  Test with simple sphere SDF
+
+        if (d < hitThreshold) 
+        {
+            hitPos = p;
+            return t;
+        }
+        
+        
+        t += max(d, hitThreshold * 0.5);
+        
+        if(t > maxDist) break; 
+    }
+
+    hitPos = ro + rd * t; 
+    return -1.0; // No hit
+}
+
+
+
+
+[numthreads(8,8,1)]
+void CSMain (uint3 id : SV_DispatchThreadID)
+{
+    uint2 uScreenSize = uint2(ScreenSize.x, ScreenSize.y);
+    if (id.x >= uScreenSize.x || id.y >= uScreenSize.y) return;
+    float2 uv = (id.xy / ScreenSize.xy) * 2.0 - 1.0;
+    float3 ro = CameraPosition;
+    
+
+    
+
+
+    float4 clip = float4(uv, 1, 1);
+    float4 view = mul(CameraInverseProjection, clip);
+    view /= view.w; 
+    float3 rd = mul((float3x3)CameraToWorld, normalize(view.xyz)); 
+
+    float3 hitPos;
+    float t = Raymarch(ro, rd, hitPos);
+    float3 col;
+    
+    
+    float tNorm = saturate(t / 20.0);
+    float3 gradientCol = lerp(
+        float3(0.1, 0.2, 0.5),  // blue
+        lerp(
+            float3(0.5, 0.2, 0.1),// orange
+            float3(1.0, 1.0, 1.0),// white
+            smoothstep(0.5, 1.0, tNorm)
+        ),
+        smoothstep(0.0, 0.5, tNorm)
+    );
+    
+    if (t > 0.0){
+        float3 n = EstimateNormalMandleBulb(hitPos);
+        float dotLight = dot (n, normalize(lightDir));
+        float maxDotLight = max(dotLight, 0.0); 
+        col = gradientCol * maxDotLight; 
+
+
+    } else {
+        
+        col = float3(0, 0, 0); // BG color (Black)
+    }
+    Result[id.xy] = float4(col, 1.0);
+
+}
+

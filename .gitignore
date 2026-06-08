@@ -1,0 +1,67 @@
+# This .gitignore file should be placed at the root of your Unity project.
+#
+# GitHub's Unity .gitignore template:
+# https://github.com/github/gitignore/blob/main/Unity.gitignore
+#
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+
+# MemoryCaptures can get excessive
+/[Mm]emoryCaptures/
+
+# Asset hashes used by Unity for caching and tracking
+/[Aa]ssets/[Aa]ssets.meta
+/[Aa]ssets/[Ss]cenes.meta
+/[Aa]ssets/[Ss]cript.meta
+
+# Recorded crashes can be large
+/[Cc]rash[Rr]eports/
+
+# Exported Visual Studio solution
+/*.csproj
+/*.unityproj
+/*.sln
+/*.suo
+/*.tmp
+/*.user
+/*.userprefs
+/*.pidb
+/*.booproj
+/*.svd
+/*.pdb
+/*.opendb
+/*.VC.db
+
+# Exported Android keystore files
+/*.keystore
+!/[Aa]ssets/Editor/*/Plugins/Android/**/*.keystore
+
+# Unity3D generated meta files
+/*.pidb.meta
+/*.pdb.meta
+/*.mdb.meta
+
+# Unity3D Generated File On Crash Reports
+sysinfo.txt
+
+# Builds
+*.apk
+*.aab
+*.unitypackage
+*.app
+
+# Crashlytics generated file
+crashlytics-build.properties
+
+# Packed Assets
+/[Aa]ssets/[Aa]ddressable[Aa]ssets[Dd]ata/*/*.bin*
+
+# Temporary files created by Unity Editor and IDEs
+.DS_Store*
+Thumbs.db
+Desktop.ini
